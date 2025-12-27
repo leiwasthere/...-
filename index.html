@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>이메일 작성</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body{
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin:0; padding:0; background:#f3f4f6;
+      display:flex; flex-direction:column; height:100vh;
+    }
+    header{
+      padding:10px 16px; background:#111827; color:white;
+      font-size:14px; display:flex; justify-content:space-between; align-items:center; gap:12px;
+    }
+    header .left{ display:flex; flex-direction:column; gap:2px; }
+    header .sub{ opacity:.85; font-size:12px; }
+    #chat-container{ flex:1; padding:12px; overflow-y:auto; }
+    .message{
+      margin-bottom:8px; padding:6px 10px; border-radius:10px;
+      background:white; box-shadow:0 1px 2px rgba(0,0,0,0.05);
+    }
+    .meta{ font-size:11px; color:#6b7280; margin-bottom:2px; display:flex; gap:8px; align-items:center; }
+    .name{ font-weight:700; }
+    .time{ opacity:.9; }
+    .text{ font-size:14px; word-break:break-word; white-space:pre-wrap; }
+    .controls{ display:flex; gap:8px; padding:8px; background:#e5e7eb; align-items:center; }
+    .pill{
+      border-radius:999px; border:1px solid #d1d5db; background:white;
+      padding:6px 10px; font:inherit; outline:none;
+    }
+    #name{ width:110px; }
+    #message{ flex:1; }
+    button{
+      border:none; border-radius:999px; padding:8px 12px;
+      background:#2563eb; color:white; cursor:pointer; font:inherit; white-space:nowrap;
+    }
+    button.secondary{ background:#111827; }
+    button:disabled{ opacity:.5; cursor:default; }
+    .hint{
+      padding:8px 12px; font-size:12px; color:#374151;
+      background:#f9fafb; border-top:1px solid #e5e7eb;
+    }
+    .kbd{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#eee; padding:1px 6px; border-radius:6px; }
+  </style>
+</head>
+
+<body>
+<header>
+  <div class="left">
+    <div>이메일 작성 <span id="room-label" class="sub"></span></div>
+    <div class="sub">…에게</div>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center;">
+    <button id="newRoomBtn" class="secondary" type="button">새 이메일</button>
+    <button id="audioBtn" class="secondary" type="button">사운드 시작</button>
+  </div>
+</header>
+
+<div id="chat-container"></div>
+
+<form id="chat-form" class="controls">
+  <input id="name" class="pill" type="text" placeholder="이름(선택)" />
+  <input id="message" class="pill" type="text" placeholder="문장 입력…" autocomplete="off" required />
+  <button type="submit">보내기</button>
+</form>
+
+<div class="hint">
+  방 바꾸기: <span class="kbd">?room=이름</span> · “새 이메일” 누르면 빈 방으로 이동 · 사운드는 버튼을 눌러야 재생돼요 
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-database-compat.js"></script>
+
+<script>
+  const firebaseConfig = {
+    apiKey: "AIzaSyDrUdeLpmOwKlVkQ87KfG7rfjO-GPEPS00",
+    authDomain: "lily-b7443.firebaseapp.com",
+    databaseURL: "https://lily-b7443-default-rtdb.firebaseio.com",
+    projectId: "lily-b7443",
+    storageBucket: "lily-b7443.firebasestorage.app",
+    messagingSenderId: "908949312824",
+    appId: "1:908949312824:web:0d140ce00bb58c20945dcd",
+    measurementId: "G-KJNRP81SFK"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.database();
+
+  const params = new URLSearchParams(window.location.search);
+  const roomId = params.get("room") || "default";
+  document.getElementById("room-label").textContent = `(방: ${roomId})`;
+  const messagesRef = db.ref("rooms/" + roomId + "/messages");
+
+  document.getElementById("newRoomBtn").addEventListener("click", () => {
+    const newId = "test-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", newId);
+    window.location.href = url.toString();
+  });
+
+  const chatContainer = document.getElementById("chat-container");
+  const form = document.getElementById("chat-form");
+  const nameInput = document.getElementById("name");
+  const messageInput = document.getElementById("message");
+
+  function addMessageElement(msg) {
+    const wrap = document.createElement("div");
+    wrap.className = "message";
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "name";
+    nameSpan.textContent = msg.name || "익명";
+
+    const timeSpan = document.createElement("span");
+    timeSpan.className = "time";
+    const date = msg.createdAt ? new Date(msg.createdAt) : new Date();
+    timeSpan.textContent = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    const textDiv = document.createElement("div");
+    textDiv.className = "text";
+    textDiv.textContent = msg.text || "";
+
+    meta.appendChild(nameSpan);
+    meta.appendChild(timeSpan);
+    wrap.appendChild(meta);
+    wrap.appendChild(textDiv);
+
+    chatContainer.appendChild(wrap);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+  }
+
+  const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  let audioEnabled = false;
+  let started = false;
+
+  const audioBtn = document.getElementById("audioBtn");
+
+  const PERF_MIN = 8.0;
+  const END_WINDOW_SEC = 75;
+  let performanceStart = null;
+  let endFired = false;
+  let bedTimer = null;
+  let perfTimer = null;
+
+  function rand(min, max){ return min + Math.random() * (max - min); }
+
+  function makeImpulseResponse(seconds = 3.6, decay = 4.6) {
+    const rate = audioContext.sampleRate;
+    const length = Math.floor(rate * seconds);
+    const impulse = audioContext.createBuffer(2, length, rate);
+    for (let c = 0; c < 2; c++) {
+      const ch = impulse.getChannelData(c);
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay);
+      }
+    }
+    return impulse;
+  }
+
+  const master = audioContext.createGain();
+  master.gain.value = 0.95;
+
+  const lowpass = audioContext.createBiquadFilter();
+  lowpass.type = "lowpass";
+  lowpass.frequency.value = 1200;
+  lowpass.Q.value = 0.85;
+
+  const waveshaper = audioContext.createWaveShaper();
+  function makeDistortionCurve(amount = 10) {
+    const n = 44100;
+    const curve = new Float32Array(n);
+    const deg = Math.PI / 180;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / n - 1;
+      curve[i] = (3 + amount) * x * 20 * deg / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+  }
+  waveshaper.curve = makeDistortionCurve(10);
+  waveshaper.oversample = "2x";
+
+  const reverb = audioContext.createConvolver();
+  reverb.buffer = makeImpulseResponse(3.6, 4.6);
+
+  const dry = audioContext.createGain();
+  dry.gain.value = 0.58;
+
+  const wet = audioContext.createGain();
+  wet.gain.value = 0.82;
+
+  master.connect(lowpass);
+  lowpass.connect(waveshaper);
+  waveshaper.connect(dry).connect(audioContext.destination);
+  waveshaper.connect(reverb);
+  reverb.connect(wet).connect(audioContext.destination);
+
+  function createNoiseBuffer(seconds = 8.0) {
+    const rate = audioContext.sampleRate;
+    const buffer = audioContext.createBuffer(1, Math.floor(rate * seconds), rate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1);
+    return buffer;
+  }
+  const whiteNoiseBuffer = createNoiseBuffer(8.0);
+
+  function setSmooth(param, value, time = 0.5) {
+    const now = audioContext.currentTime;
+    param.cancelScheduledValues(now);
+    param.setTargetAtTime(value, now, time);
+  }
+
+  function roomBaseFreq(id) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+    return 132 + (h % 89);
+  }
+
+  function hashText(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function pickScaleFreq(text, octaveBias = 0) {
+    const base = roomBaseFreq(roomId);
+    const scale = [0, 3, 5, 7, 10];
+    const h = hashText(text || "x");
+    const step = scale[h % scale.length];
+    const oct = ((h >>> 8) % 3) + octaveBias;
+    const freq = base * Math.pow(2, oct) * Math.pow(2, step / 12);
+    return Math.max(60, Math.min(1100, freq));
+  }
+
+  function pickChordFreqs(text) {
+    const h = hashText(text || "x");
+    const root = pickScaleFreq(text, 0);
+    const thirdish = root * Math.pow(2, ((h % 2) ? 3 : 4) / 12);
+    const fifthish = root * Math.pow(2, 7 / 12);
+
+    const spread = (h % 3);
+    const o1 = spread === 0 ? 0 : (spread === 1 ? -1 : 0);
+    const o2 = spread === 0 ? 1 : (spread === 1 ? 0 : 1);
+    const o3 = spread === 0 ? 0 : (spread === 1 ? 1 : 0);
+
+    return [
+      root * Math.pow(2, o1),
+      thirdish * Math.pow(2, o2),
+      fifthish * Math.pow(2, o3),
+    ].map(f => Math.max(55, Math.min(1200, f)));
+  }
+
+  function pickWeighted(weights) {
+    const entries = Object.entries(weights);
+    const total = entries.reduce((s, [, w]) => s + Math.max(0, w), 0);
+    let r = Math.random() * (total || 1);
+    for (const [k, w] of entries) {
+      r -= Math.max(0, w);
+      if (r <= 0) return k;
+    }
+function plingEnv(g, t, a = 0.040, d = 0.30) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(a, t + 0.010);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+}
+
+function organPling(text, intensity = 1.0) {
+  if (!audioEnabled || !started) return;
+  const now = audioContext.currentTime;
+
+  const base = pickScaleFreq("pling|" + text, -1);
+  const scale = [0, 3, 5, 7, 10];
+  const h = hashText("pling|" + text);
+
+  const pattern = [
+    scale[h % scale.length],
+    scale[(h + 2) % scale.length],
+    scale[(h + 4) % scale.length],
+    scale[(h + 1) % scale.length],
+    scale[(h + 3) % scale.length],
+  ];
+
+  const steps = 4 + (h % 3);                 // 4~6
+  const gap = 0.10 + ((h >>> 6) % 25) / 260; // 0.10~0.20
+  const a0 = (0.018 + ((h >>> 3) % 10) / 900) * intensity;
+
+  for (let i = 0; i < steps; i++) {
+    const deg = pattern[i % pattern.length];
+    const oct = ((h >>> (10 + i)) % 3) - 1;
+    const f = base * Math.pow(2, oct) * Math.pow(2, deg / 12);
+    const t = now + i * gap;
+
+    const o1 = audioContext.createOscillator();
+    o1.type = "triangle";
+    o1.frequency.setValueAtTime(Math.max(90, Math.min(2400, f)), t);
+
+    const o2 = audioContext.createOscillator();
+    o2.type = "sine";
+    o2.frequency.setValueAtTime(Math.max(90, Math.min(2400, f * 2)), t);
+    o2.detune.setValueAtTime(-9 + i * 3, t);
+
+    const bp = audioContext.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(1300 + i * 240 + ((h >>> 2) % 520), t);
+    bp.Q.value = 1.12;
+
+    const g = audioContext.createGain();
+    plingEnv(g, t, a0 * (0.85 + Math.random() * 0.35), 0.24 + Math.random() * 0.22);
+
+    const micro = audioContext.createDelay(0.05);
+    micro.delayTime.setValueAtTime(0.012 + ((h >>> 8) % 10) / 1200, t);
+
+    const microWet = audioContext.createGain();
+    microWet.gain.setValueAtTime(0.28, t);
+
+    o1.connect(bp);
+    o2.connect(bp);
+
+    bp.connect(g).connect(master);
+    bp.connect(micro).connect(microWet).connect(master);
+
+    o1.start(t); o2.start(t);
+    o1.stop(t + 0.65);
+    o2.stop(t + 0.65);
+  }
+}
+
+    return entries[0]?.[0] || "ETHER";
+  }
+
+  function createLightChorus(inputNode) {
+    const chorusMix = audioContext.createGain();
+    chorusMix.gain.value = 1.0;
+
+    const dryGain = audioContext.createGain();
+    dryGain.gain.value = 0.72;
+
+    const wetGain = audioContext.createGain();
+    wetGain.gain.value = 0.28;
+
+    const delayL = audioContext.createDelay(0.05);
+    const delayR = audioContext.createDelay(0.05);
+    delayL.delayTime.value = 0.018;
+    delayR.delayTime.value = 0.024;
+
+    const lfo = audioContext.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.value = 0.16;
+
+    const lfoGain = audioContext.createGain();
+    lfoGain.gain.value = 0.0036;
+
+    const inv = audioContext.createGain();
+    inv.gain.value = -1;
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(delayL.delayTime);
+    lfoGain.connect(inv).connect(delayR.delayTime);
+
+    inputNode.connect(dryGain).connect(chorusMix);
+    inputNode.connect(delayL).connect(wetGain).connect(chorusMix);
+    inputNode.connect(delayR).connect(wetGain);
+
+    lfo.start();
+    return { chorusMix };
+  }
+
+  const bed = {
+    hissGain:null, whisperGain:null, subGain:null,
+    hissLP:null, wBP:null,
+    sweep:null, sweepGain:null,
+    subLFO:null, subLFOGain:null,
+    airGain:null, airBP:null,
+    msgCount:0
+  };
+
+  function startBed() {
+    if (started) return;
+    started = true;
+
+    const hiss = audioContext.createBufferSource();
+    hiss.buffer = whiteNoiseBuffer; hiss.loop = true;
+
+    const hissLP = audioContext.createBiquadFilter();
+    hissLP.type = "lowpass";
+    hissLP.frequency.value = 1500;
+    hissLP.Q.value = 0.2;
+
+    const hissGain = audioContext.createGain();
+    hissGain.gain.value = 0.0001;
+    hiss.connect(hissLP).connect(hissGain).connect(master);
+    hiss.start();
+
+    const w = audioContext.createBufferSource();
+    w.buffer = whiteNoiseBuffer; w.loop = true;
+
+    const wBP = audioContext.createBiquadFilter();
+    wBP.type = "bandpass";
+    wBP.frequency.value = 900;
+    wBP.Q.value = 0.85;
+
+    const sweep = audioContext.createOscillator();
+    sweep.type = "sine";
+    sweep.frequency.value = 0.06;
+
+    const sweepGain = audioContext.createGain();
+    sweepGain.gain.value = 560;
+    sweep.connect(sweepGain).connect(wBP.frequency);
+    sweep.start();
+
+    const wGain = audioContext.createGain();
+    wGain.gain.value = 0.0001;
+    w.connect(wBP).connect(wGain).connect(master);
+    w.start();
+
+    const subOsc = audioContext.createOscillator();
+    subOsc.type = "sine";
+    subOsc.frequency.value = 44;
+
+    const subGain = audioContext.createGain();
+    subGain.gain.value = 0.0001;
+
+    const subLFO = audioContext.createOscillator();
+    subLFO.type = "sine";
+    subLFO.frequency.value = 0.07;
+
+    const subLFOGain = audioContext.createGain();
+    subLFOGain.gain.value = 6;
+    subLFO.connect(subLFOGain).connect(subOsc.frequency);
+
+    subOsc.connect(subGain).connect(master);
+    subLFO.start();
+    subOsc.start();
+
+    const air = audioContext.createBufferSource();
+    air.buffer = whiteNoiseBuffer; air.loop = true;
+
+    const airBP = audioContext.createBiquadFilter();
+    airBP.type = "bandpass";
+    airBP.frequency.value = 3200;
+    airBP.Q.value = 0.55;
+
+    const airGain = audioContext.createGain();
+    airGain.gain.value = 0.0001;
+
+    air.connect(airBP).connect(airGain).connect(master);
+    air.start();
+
+    bed.hissGain = hissGain;
+    bed.whisperGain = wGain;
+    bed.subGain = subGain;
+
+    bed.hissLP = hissLP;
+    bed.wBP = wBP;
+    bed.sweep = sweep;
+    bed.sweepGain = sweepGain;
+    bed.subLFO = subLFO;
+    bed.subLFOGain = subLFOGain;
+
+    bed.airGain = airGain;
+    bed.airBP = airBP;
+
+    const now = audioContext.currentTime;
+    hissGain.gain.setValueAtTime(0.0001, now);
+    wGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.setValueAtTime(0.0001, now);
+    airGain.gain.setValueAtTime(0.0001, now);
+
+    hissGain.gain.exponentialRampToValueAtTime(0.012, now + 2.0);
+    subGain.gain.exponentialRampToValueAtTime(0.010, now + 2.6);
+    airGain.gain.exponentialRampToValueAtTime(0.004, now + 2.2);
+  }
+
+  function softBump(param, amount, tau = 1.2, max = 0.12) {
+    const now = audioContext.currentTime;
+    const cur = Math.max(0, param.value || 0);
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(cur, now);
+    param.setTargetAtTime(Math.min(max, cur + amount), now, 0.12);
+    param.setTargetAtTime(Math.max(0.0001, cur), now + 0.35, tau);
+  }
+
+  function updateBedMotion() {
+    if (!audioEnabled || performanceStart == null || !started) return;
+
+    const t = audioContext.currentTime - performanceStart;
+    const total = PERF_MIN * 60;
+    const remain = Math.max(0, total - t);
+    const endP = Math.max(0, Math.min(1, 1 - (remain / END_WINDOW_SEC)));
+
+    const breathe = 0.5 + 0.5 * Math.sin(t * 0.07);
+    const drift   = 0.5 + 0.5 * Math.sin(t * 0.03 + 1.7);
+
+    if (bed.hissLP) {
+      const target = 1500 + breathe * 850 - endP * 520;
+      setSmooth(bed.hissLP.frequency, target, 1.6);
+    }
+
+    if (bed.wBP) {
+      const target = 820 + drift * 560 - endP * 120;
+      setSmooth(bed.wBP.frequency, target, 1.4);
+      bed.wBP.Q = 0.75 + endP * 0.65;
+    }
+
+    if (bed.sweep) {
+      bed.sweep.frequency.setTargetAtTime(0.05 + endP * 0.06 + breathe * 0.02, audioContext.currentTime, 1.2);
+    }
+    if (bed.sweepGain) {
+      bed.sweepGain.gain.setTargetAtTime(520 + endP * 300 + drift * 120, audioContext.currentTime, 1.4);
+    }
+
+    if (bed.subLFO) bed.subLFO.frequency.setTargetAtTime(0.06 + endP * 0.03, audioContext.currentTime, 2.0);
+    if (bed.subLFOGain) bed.subLFOGain.gain.setTargetAtTime(5.5 + endP * 2.0, audioContext.currentTime, 2.0);
+
+    if (bed.airBP) {
+      const target = 2400 + breathe * 1700 - endP * 900;
+      setSmooth(bed.airBP.frequency, target, 1.8);
+    }
+
+    if (bed.airGain) {
+      const base = 0.0035 + bed.msgCount * 0.00007;
+      bed.airGain.gain.setTargetAtTime(Math.min(0.018, base + drift * 0.002 + endP * 0.003), audioContext.currentTime, 2.2);
+    }
+
+    wet.gain.setTargetAtTime(0.82 + drift * 0.05 + endP * 0.10, audioContext.currentTime, 2.2);
+    dry.gain.setTargetAtTime(0.58 - drift * 0.05 - endP * 0.10, audioContext.currentTime, 2.2);
+
+    setSmooth(lowpass.frequency, 1200 + breathe * 900 - endP * 520, 1.8);
+  }
+
+  function playFinalCadence() {
+    const now = audioContext.currentTime;
+    const root = pickScaleFreq("FINAL|" + roomId, -1);
+
+    const g = audioContext.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.085, now + 0.08);
+    g.gain.setTargetAtTime(0.0012, now + 3.2, 1.2);
+    g.connect(master);
+
+    const freqs = [
+      root,
+      root * Math.pow(2, 3/12),
+      root * Math.pow(2, 7/12),
+      root * 2
+    ];
+
+    freqs.forEach((f, i) => {
+      const o = audioContext.createOscillator();
+      o.type = (i % 2 === 0) ? "triangle" : "sine";
+      o.frequency.setValueAtTime(f, now);
+      o.detune.setValueAtTime((i - 1.5) * 7, now);
+      o.connect(g);
+      o.start(now);
+      o.stop(now + 6.0);
+    });
+
+    const bell = audioContext.createOscillator();
+    bell.type = "sine";
+    bell.frequency.setValueAtTime(root * 6, now + 0.15);
+
+    const bg = audioContext.createGain();
+    bg.gain.setValueAtTime(0.0001, now + 0.15);
+    bg.gain.exponentialRampToValueAtTime(0.05, now + 0.17);
+    bg.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
+
+    const bp = audioContext.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 2400;
+    bp.Q.value = 1.2;
+
+    bell.connect(bp).connect(bg).connect(master);
+    bell.start(now + 0.15);
+    bell.stop(now + 1.2);
+  }
+
+  function startTimers() {
+    if (!bedTimer) bedTimer = setInterval(updateBedMotion, 700);
+    if (!perfTimer) perfTimer = setInterval(() => {
+      if (!audioEnabled || performanceStart == null) return;
+      const t = audioContext.currentTime - performanceStart;
+      if (!endFired && t >= PERF_MIN * 60) {
+        endFired = true;
+        playFinalCadence();
+        if (bed.whisperGain) setSmooth(bed.whisperGain.gain, Math.min(0.11, (bed.whisperGain.gain.value || 0.04) + 0.03), 2.0);
+        wet.gain.setTargetAtTime(0.95, audioContext.currentTime, 2.0);
+        dry.gain.setTargetAtTime(0.40, audioContext.currentTime, 2.0);
+        setSmooth(master.gain, 0.88, 2.0);
+      }
+    }, 800);
+  }
+
+  const MAX_LAYERS = 15;
+  const activeLayers = [];
+
+  function rampIn(gainNode, target) {
+    const now = audioContext.currentTime;
+    gainNode.gain.setValueAtTime(0.0001, now);
+    gainNode.gain.exponentialRampToValueAtTime(target, now + 0.45);
+  }
+
+  function quietDownLayer(layer, target = 0.0045) {
+    const now = audioContext.currentTime;
+    try {
+      layer.gain.gain.cancelScheduledValues(now);
+      layer.gain.gain.setTargetAtTime(Math.max(0.0001, target), now, 2.2);
+    } catch (e) {}
+  }
+
+  function addEther(text) {
+    const freqs = pickChordFreqs(text);
+    const now = audioContext.currentTime;
+
+    const g = audioContext.createGain();
+    g.gain.value = 0.0001;
+
+    const lfo = audioContext.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.value = 0.12 + (hashText(text) % 40) / 400;
+
+    const lfoGain = audioContext.createGain();
+    lfoGain.gain.value = 8;
+
+    const nodes = [g, lfo, lfoGain];
+
+    for (let i = 0; i < freqs.length; i++) {
+      const o = audioContext.createOscillator();
+      o.type = i === 0 ? "sine" : "triangle";
+      o.frequency.value = freqs[i] * (1 + (i * 0.002));
+      lfo.connect(lfoGain).connect(o.detune);
+      o.connect(g);
+      o.start(now);
+      nodes.push(o);
+    }
+
+    const n = audioContext.createBufferSource();
+    n.buffer = whiteNoiseBuffer; n.loop = true;
+
+    const bp = audioContext.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 2200 + (hashText(text) % 900);
+    bp.Q.value = 0.85;
+
+    const ng = audioContext.createGain();
+    ng.gain.value = 0.0001;
+
+    n.connect(bp).connect(ng).connect(master);
+    n.start(now);
+
+    g.connect(master);
+
+    lfo.start(now);
+    rampIn(g, 0.034);
+    rampIn(ng, 0.012);
+
+    nodes.push(n, bp, ng);
+    return { type:"ETHER", gain:g, nodes };
+  }
+
+  function addOrgan(text) {
+    const freqs = pickChordFreqs(text);
+    const now = audioContext.currentTime;
+
+    const bus = audioContext.createGain();
+    bus.gain.value = 0.0001;
+
+    const chorus = createLightChorus(bus);
+    chorus.chorusMix.connect(master);
+
+    const drift = audioContext.createOscillator();
+    drift.type = "sine";
+    drift.frequency.value = 0.09 + (hashText(text) % 20) / 400;
+
+    const driftAmt = audioContext.createGain();
+    driftAmt.gain.value = 3.8;
+    drift.connect(driftAmt);
+
+    const nodes = [bus, drift, driftAmt];
+
+    const drawbars = [
+      { mul: 1.0, amp: 1.00, type: "triangle", det: -6 },
+      { mul: 2.0, amp: 0.58, type: "sine",     det: +3 },
+      { mul: 3.0, amp: 0.26, type: "triangle", det: -2 },
+      { mul: 4.0, amp: 0.30, type: "sine",     det: +2 },
+      { mul: 5.0, amp: 0.14, type: "triangle", det: -1 },
+    ];
+
+    for (let vi = 0; vi < freqs.length; vi++) {
+      const vBus = audioContext.createGain();
+      vBus.gain.value = vi === 0 ? 0.78 : (vi === 1 ? 0.62 : 0.52);
+      vBus.connect(bus);
+      nodes.push(vBus);
+
+      for (const d of drawbars) {
+        const osc = audioContext.createOscillator();
+        osc.type = d.type;
+        osc.frequency.value = freqs[vi] * d.mul;
+        osc.detune.value = d.det;
+        driftAmt.connect(osc.detune);
+
+        const tone = audioContext.createBiquadFilter();
+        tone.type = "lowpass";
+        tone.frequency.value = 2550 + d.mul * 170 + vi * 110;
+        tone.Q.value = 0.3;
+
+        const pg = audioContext.createGain();
+        pg.gain.value = d.amp;
+
+        osc.connect(tone).connect(pg).connect(vBus);
+        osc.start(now);
+
+        nodes.push(osc, tone, pg);
+      }
+    }
+
+    drift.start(now);
+    rampIn(bus, 0.056);
+
+    return { type:"ORGAN", gain:bus, nodes };
+  }
+
+  function addRadio(text) {
+    const now = audioContext.currentTime;
+
+    const g = audioContext.createGain();
+    g.gain.value = 0.0001;
+
+    const n = audioContext.createBufferSource();
+    n.buffer = whiteNoiseBuffer; n.loop = true;
+
+    const bp = audioContext.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 1100 + (hashText(text) % 1600);
+    bp.Q.value = 0.7;
+
+    const sweep = audioContext.createOscillator();
+    sweep.type = "sine";
+    sweep.frequency.value = 0.10 + (hashText(text) % 30) / 200;
+
+    const sweepGain = audioContext.createGain();
+    sweepGain.gain.value = 820;
+    sweep.connect(sweepGain).connect(bp.frequency);
+
+    n.connect(bp).connect(g).connect(master);
+    sweep.start(now);
+    n.start(now);
+
+    rampIn(g, 0.024);
+
+    return { type:"RADIO", gain:g, nodes:[n,bp,sweep,sweepGain] };
+  }
+
+  function addGlitch(text) {
+    const now = audioContext.currentTime;
+
+    const g = audioContext.createGain();
+    g.gain.value = 0.0001;
+
+    const n = audioContext.createBufferSource();
+    n.buffer = whiteNoiseBuffer; n.loop = true;
+
+    const hp = audioContext.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 1700 + (hashText(text) % 1900);
+    hp.Q.value = 0.6;
+
+    const trem = audioContext.createOscillator();
+    trem.type = "square";
+    trem.frequency.value = 10 + (hashText(text) % 22);
+
+    const tremAmt = audioContext.createGain();
+    tremAmt.gain.value = 0.55;
+
+    const base = audioContext.createGain();
+    base.gain.value = 0.010;
+    trem.connect(tremAmt).connect(base.gain);
+
+    n.connect(hp).connect(base).connect(g).connect(master);
+
+    trem.start(now);
+    n.start(now);
+
+    rampIn(g, 0.016);
+
+    return { type:"GLITCH", gain:g, nodes:[n,hp,trem,tremAmt,base] };
+  }
+
+  function addDrone(text) {
+    const freqs = pickChordFreqs(text).map(f => Math.max(55, Math.min(520, f * 0.5)));
+    const now = audioContext.currentTime;
+
+    const g = audioContext.createGain();
+    g.gain.value = 0.0001;
+
+    const lp = audioContext.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 900 + (hashText(text) % 700);
+    lp.Q.value = 0.55;
+
+    const nodes = [g, lp];
+
+    const lfo = audioContext.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.value = 0.07 + (hashText(text) % 30) / 500;
+
+    const lfoGain = audioContext.createGain();
+    lfoGain.gain.value = 14;
+    lfo.connect(lfoGain);
+
+    for (let i = 0; i < freqs.length; i++) {
+      const o1 = audioContext.createOscillator();
+      o1.type = "sawtooth";
+      o1.frequency.value = freqs[i] * (1 + i * 0.002);
+
+      const o2 = audioContext.createOscillator();
+      o2.type = "sine";
+      o2.frequency.value = freqs[i] * 1.5;
+
+      lfoGain.connect(o1.detune);
+
+      o1.connect(lp);
+      o2.connect(lp);
+
+      o1.start(now);
+      o2.start(now);
+
+      nodes.push(o1, o2);
+    }
+
+    lp.connect(g).connect(master);
+
+    lfo.start(now);
+    nodes.push(lfo, lfoGain);
+
+    rampIn(g, 0.034);
+
+    return { type:"DRONE", gain:g, nodes };
+  }
+
+  function addInstrumentLayer(text) {
+    if (!audioEnabled) return;
+    if (!started) startBed();
+
+    bed.msgCount++;
+
+    if (bed.hissGain)   softBump(bed.hissGain.gain,    0.0012, 1.6, 0.030);
+    if (bed.whisperGain)softBump(bed.whisperGain.gain, 0.0022, 1.4, 0.110);
+    if (bed.subGain)    softBump(bed.subGain.gain,     0.0008, 2.0, 0.030);
+
+    const now = audioContext.currentTime;
+    const t = performanceStart ? (now - performanceStart) : 0;
+    const total = PERF_MIN * 60;
+    const remain = Math.max(0, total - t);
+    const endMode = remain <= END_WINDOW_SEC;
+
+    if (activeLayers.length >= MAX_LAYERS) {
+      const idx = Math.min(activeLayers.length - 1, Math.floor(activeLayers.length * 0.30));
+      if (activeLayers[idx]) quietDownLayer(activeLayers[idx], 0.0055);
+    }
+
+    const pick = pickWeighted(endMode ? {
+      ETHER: 0.75,
+      ORGAN: 1.90,
+      RADIO: 0.35,
+      GLITCH: 0.18,
+      DRONE: 1.60
+    } : {
+      ETHER: 1.00,
+      ORGAN: 1.25,
+      RADIO: 0.90,
+      GLITCH: 0.55,
+      DRONE: 0.95
+    }); 
+if (pick === "ORGAN") {
+  const p = endMode ? 0.92 : 0.72;
+  if (Math.random() < p) organPling(text, endMode ? 1.25 : 1.0);
+}
+
+    let layer;
+    if (pick === "ETHER") layer = addEther(text);
+    else if (pick === "ORGAN") layer = addOrgan(text);
+    else if (pick === "RADIO") layer = addRadio(text);
+    else if (pick === "GLITCH") layer = addGlitch(text);
+    else layer = addDrone(text);
+
+    activeLayers.push(layer);
+
+    const whisperUp = Math.min(0.110, 0.010 + activeLayers.length * 0.0022);
+    if (bed.whisperGain) setSmooth(bed.whisperGain.gain, whisperUp, 1.2);
+
+    const lpUp = Math.min(2600, 1250 + activeLayers.length * 34);
+    setSmooth(lowpass.frequency, lpUp, 1.4);
+
+    const globalDown = Math.max(0.86, 1.0 - activeLayers.length * 0.003);
+    setSmooth(master.gain, 0.95 * globalDown, 1.2);
+  }
+
+  audioBtn.addEventListener("click", async () => {
+    await audioContext.resume();
+    audioEnabled = true;
+    audioBtn.textContent = "사운드 켜짐";
+    startBed();
+    performanceStart = audioContext.currentTime;
+    startTimers();
+  });
+
+  window.addEventListener("beforeunload", () => {
+    try { if (bedTimer) clearInterval(bedTimer); } catch(e) {}
+    try { if (perfTimer) clearInterval(perfTimer); } catch(e) {}
+    try { audioContext.close(); } catch (e) {}
+  });
+
+  messagesRef.limitToLast(200).on("child_added", (snapshot) => {
+    const msg = snapshot.val();
+    addMessageElement(msg);
+    addInstrumentLayer(msg?.text || "");
+  });
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = (messageInput.value || "").trim();
+    if (!text) return;
+
+    const name = (nameInput.value || "").trim() || "익명";
+    messagesRef.push().set({ name, text, createdAt: Date.now() });
+
+    messageInput.value = "";
+    messageInput.focus();
+  });
+</script>
+</body>
+</html>
